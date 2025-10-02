@@ -1,4 +1,4 @@
-# CSRF - (Cross-Site Request Forgery)
+# 1. CSRF - (Cross-Site Request Forgery)
 
 The issue is that the HTTP request from the bank’s website and the request from the evil website are exactly the same.
 This means there is no way to reject requests coming from the evil website and allow requests coming from the bank’s
@@ -96,7 +96,7 @@ The main reason we need SameSite cookies is to prevent a user's browser from aut
 with requests initiated from a different website.
 `server.servlet.session.cookie.same-site=strict`
 
-# CORS - (Cross-Origin Resource Sharing)
+# 2. CORS - (Cross-Origin Resource Sharing)
 
 In Spring, configuring CORS is essential for allowing web applications (like a separate frontend) to interact with your
 REST API. There are two primary configuration scopes: **Global** and **Method-Level**.
@@ -189,7 +189,7 @@ public class SecurityConfig {
 
 ```
 
-# Storing User Credentials
+# 3. Storing User Credentials
 
 ## 1. In-Memory Authentication
 
@@ -210,6 +210,8 @@ spring.security.user.password=dummy
 
 or
 
+* Using an `InMemoryUserDetailsManager` to insert multiple users.
+
 ```java
 // 1. Define the PasswordEncoder bean (in your SecurityConfig or separate @Configuration)
 @Bean
@@ -222,7 +224,8 @@ public PasswordEncoder passwordEncoder() {
 public UserDetailsService userDetailsService(PasswordEncoder passwordEncoder) {
     UserDetails user = User.builder() // Replaces User.withDefaultPasswordEncoder()
             .username("user")
-            .password(passwordEncoder.encode("password")) // Password MUST be encoded
+//            .password(passwordEncoder.encode("password")) // Password MUST be encoded
+            .password("{noop}password")
             .roles("USER")
             .build();
 
@@ -232,6 +235,11 @@ public UserDetailsService userDetailsService(PasswordEncoder passwordEncoder) {
 }
 ```
 
+> The `{noop}` prefix in any place where password is read is a special tag used by the
+> DelegatingPasswordEncoder. It stands for **"no operation"**, meaning the password should not be encoded or hashed and
+> should be treated as plaintext
+> for comparison.
+
 ## 2. Database (JDBC/JPA) Authentication
 
 | Type              | Brief Detail                                                                                                                                                          | Use Case                                                                                                                             |
@@ -239,7 +247,67 @@ public UserDetailsService userDetailsService(PasswordEncoder passwordEncoder) {
 | **JDBC**          | Uses a standard **SQL database** (MySQL, PostgreSQL, etc.) to store user data. Spring Security provides a default schema and `JdbcUserDetailsManager` for easy setup. | **Standard Production Applications.** Uses existing, established relational databases for persistent, scalable user storage.         |
 | **JPA/Hibernate** | Uses an Object-Relational Mapping (ORM) framework (like Hibernate) to manage user entities, typically accessed via a custom `UserDetailsService` implementation.      | **Modern Spring Applications.** Offers better code organization and domain modeling by working with Java objects instead of raw SQL. |
 
----
+### Using H2-database and JDBC to store user details
+
+* h2 console uses frames, is disabled by spring security add this to `defaultSecurityFilterChain` to view h2-console
+
+> http.headers().frameOptions().sameOrigin();
+
+* To store the user details and authorization details go to `JdbcDaoImpl` class it has location of `users.ddl` which
+  contains user schema.
+
+```java
+String DEFAULT_USER_SCHEMA_DDL_LOCATION = "org/springframework/security/core/userdetails/jdbc/users.ddl";
+* ```
+
+```sql
+create table users(username varchar_ignorecase(50) not null primary key,password varchar_ignorecase(500) not null,enabled boolean not null);
+create table authorities (username varchar_ignorecase(50) not null,authority varchar_ignorecase(50) not null,constraint fk_authorities_users foreign key(username) references users(username));
+create unique index ix_auth_username on authorities (username,authority);
+```
+
+* We can directly execute this `users.ddl` schema at the startup of the application without copying.
+* When using in memory db like h2 we can create schema at the startup and then later.
+* By default, data source is automatically created for us, but we can configure it to execute the `users.ddl` script
+  when
+  creating the data source.
+
+```java
+
+@Bean
+public DataSource dataSource() {
+    return new EmbeddedDatabaseBuilder()
+            .setType(EmbeddedDatabaseType.H2)
+            .addScript(JdbcDaoImpl.DEFAULT_USER_SCHEMA_DDL_LOCATION)
+            .build();
+}
+```
+
+* We can use the above `DataSource` to insert the users into the database using `JdbcUserDetailsManager`
+
+```java
+    // For h2 console
+@Bean
+public UserDetailsService userDetailsService(DataSource dataSource) {
+    UserDetails user1 = User.builder()
+            .username("user")
+            .password("{noop}password")
+            .roles(String.valueOf(Roles.USER))
+            .build();
+
+    UserDetails user2 = User.withUsername("jack")
+            .password("{noop}dummy")
+            // user can have multiple roles
+            .roles("USER", "ADMIN")
+            .build();
+
+    var jdbcUserDetailsManager = new JdbcUserDetailsManager(dataSource);
+    jdbcUserDetailsManager.createUser(user1);
+    jdbcUserDetailsManager.createUser(user2);
+
+    return jdbcUserDetailsManager;
+}
+```
 
 ## 3. External/Centralized Directory Services
 
@@ -260,6 +328,6 @@ this via the `PasswordEncoder` interface.
 * **`DelegatingPasswordEncoder`**: Allows passwords to be stored with a prefix indicating which specific algorithm was
   used to hash it (e.g., `{bcrypt}hashedpassword`), simplifying migration between algorithms.
 
-## Others
+# Others
 
 * [Spring Security without the WebSecurityConfigurerAdapter](https://spring.io/blog/2022/02/21/spring-security-without-the-websecurityconfigureradapter)_
